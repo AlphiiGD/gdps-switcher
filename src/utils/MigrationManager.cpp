@@ -1,24 +1,18 @@
+#include <asp/fs.hpp>
 #include "MigrationManager.hpp"
 #include "GDPSMain.hpp"
 
-#include <km7dev.server_api/include/ServerAPIEvents.hpp>
+#include <km7dev.server_api/ServerAPIEvents.hpp>
 
 Result<> MigrationManager::setup() {
     auto savePath = dirs::getSaveDir() / "gdpses";
 
-    std::error_code err;
-    if (!std::filesystem::exists(savePath, err)) {
-        if (err) {
-            return Err(fmt::format("Failed to check existence of '{}': {}", savePath.string(), err.message()));
+    if (!savePath.exists()) {
+        if (auto res = asp::fs::createDir(savePath); !res) {
+            return Err(fmt::format("Failed to create directory '{}': {}", savePath, res.unwrapErr()));
         }
-        if (!std::filesystem::create_directory(savePath, err)) {
-            return Err(fmt::format("Failed to create directory '{}': {}", savePath.string(), err.message()));
-        }
-    } else if (!std::filesystem::is_directory(savePath, err)) {
-        if (err) {
-            return Err(fmt::format("Failed to check if '{}' is a directory: {}", savePath.string(), err.message()));
-        }
-        return Err(fmt::format("'{}' exists but is not a directory.", savePath.string()));
+    } else if (!savePath.isDir()) {
+        return Err(fmt::format("'{}' exists but is not a directory.", savePath));
     }
 
     if (Mod::get()->getSavedValue<bool>("1.4.0-migration") != true) {
@@ -63,10 +57,17 @@ void MigrationManager::migrateData() {
 
     auto gdpsPath = savePath / "gdpses";
 
-    for (const auto& entry : std::filesystem::directory_iterator(savePath)) {
-        if (!entry.is_regular_file()) continue;
+    auto dirIter = asp::fs::iterDir(savePath);
+    if (!dirIter) {
+        log::error("Failed to read save directory '{}': {}", savePath, dirIter.unwrapErr());
+        return;
+    }
+    for (auto entryRes : std::move(dirIter).unwrap()) {
+        if (!entryRes) continue;
+        auto entry = std::move(entryRes).unwrap();
+        if (!entry.isFile()) continue;
 
-        auto fname = geode::utils::string::pathToString(entry.path().filename());
+        auto fname = std::string(entry.path.filename().value_or(asp::fs::PathView("")).string());
         if ((!fname.starts_with("CCGameManager-") && !fname.starts_with("CCLocalLevels-")) || !fname.ends_with(".dat")) {
             continue;
         }
@@ -82,31 +83,21 @@ void MigrationManager::migrateData() {
         }
 
         auto dir = gdpsPath / name;
-        std::error_code err;
-        if (!std::filesystem::exists(dir, err)) {
-            if (err) {
-                log::error("Failed to check existence of directory '{}': {}", dir.string(), err.message());
+        if (!dir.exists()) {
+            if (auto res = asp::fs::createDir(dir); !res) {
+                log::error("Failed to create directory '{}': {}", dir, res.unwrapErr());
                 continue;
             }
-            if (!std::filesystem::create_directory(dir, err)) {
-                log::error("Failed to create directory '{}': {}", dir.string(), err.message());
-                continue;
-            }
-        } else if (!std::filesystem::is_directory(dir, err)) {
-            if (err) {
-                log::error("Failed to check if '{}' is a directory: {}", dir.string(), err.message());
-            } else {
-                log::error("'{}' exists but is not a directory.", dir.string());
-            }
+        } else if (!dir.isDir()) {
+            log::error("'{}' exists but is not a directory.", dir);
             continue;
         }
 
         auto newName = fname.substr(0, start - 1) + (isBackup ? "2" : "") + fname.substr(end);
         auto newPath = dir / newName;
 
-        std::filesystem::rename(savePath / fname, newPath, err);
-        if (err) {
-            log::error("Failed to move file '{}' to '{}': {}", fname, newPath.string(), err.message());
+        if (auto res = asp::fs::rename(savePath / fname, newPath); !res) {
+            log::error("Failed to move file '{}' to '{}': {}", fname, newPath, res.unwrapErr());
         }
     }
     Mod::get()->setSavedValue<bool>("1.4.0-migration", true);

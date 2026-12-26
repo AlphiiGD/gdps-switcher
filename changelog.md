@@ -1,3 +1,11 @@
+# 2.1.0
+### Geode v6 and GD 2.2091 support
+- <cg>Updated to Geode v6 and Geometry Dash 2.2091.</c>
+- <cy>Save directories, renaming, migration and deletion now use Geode's new filesystem API.</c>
+- <cy>Updated hooks and UI for Geode v6 changes.</c>
+- <cy>Save deletion now rejects sibling folders that only share the `gdpses` name prefix, and works when the save path goes through a symlink.</c>
+- <cy>Requires Server API 4.1.0 (built for Geode v6 and GD 2.2091).</c>
+
 # 2.0.0
 ### Migrate to Geode v5 and removal of legacy GDPSUtils API
 - <cg>Migrated to Geode v5.</c>
