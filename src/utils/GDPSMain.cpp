@@ -1,3 +1,4 @@
+#include <asp/fs.hpp>
 #include "GDPSMain.hpp"
 #include "Types.hpp"
 
@@ -9,6 +10,18 @@
 using namespace geode::prelude;
 
 GDPSMain* GDPSMain::m_instance = nullptr;
+
+// True if `child` is strictly inside `parent` (not equal to it, and not a sibling
+// that merely shares a prefix like "gdpses2"). Both paths should be canonical.
+static bool isInsideDir(std::string_view child, std::string_view parent) {
+    while (!parent.empty() && (parent.back() == '/' || parent.back() == '\\')) {
+        parent.remove_suffix(1);
+    }
+    if (parent.empty() || child.size() <= parent.size() + 1) return false;
+    if (!child.starts_with(parent)) return false;
+    char sep = child[parent.size()];
+    return sep == '/' || sep == '\\';
+}
 
 bool GDPSMain::isActive() const {
     if (!m_issues.empty())
@@ -51,30 +64,27 @@ void GDPSMain::save() const {
     }
 
     auto newSaveDirPath = Mod::get()->getSaveDir() / "gdpses" / saveDir;
-    auto oldSaveDirPath = Mod::get()->getSaveDir() / "gdpses" / server->saveDir;
 
-    std::error_code err;
-    bool newDirExists = std::filesystem::exists(newSaveDirPath, err);
-    if (newDirExists) {
+    if (newSaveDirPath.exists()) {
         return geode::Err("Save directory {} already exists!", newSaveDirPath);
-    }
-    if (err) {
-        return geode::Err("Error checking exitence of save directory {}: {}", newSaveDirPath, err.message());
     }
 
     auto gdpsesDir = Mod::get()->getSaveDir() / "gdpses";
-    auto canonicalNewSaveDirPath = std::filesystem::canonical(newSaveDirPath, err);
-    if (err) {
-        return geode::Err("Error getting canonical path for save directory {}: {}", newSaveDirPath, err.message());
+    auto canonicalRes = newSaveDirPath.canonicalize();
+    if (!canonicalRes) {
+        return geode::Err("Error getting canonical path for save directory {}: {}", newSaveDirPath, canonicalRes.unwrapErr());
     }
+    auto canonicalNewSaveDirPath = std::move(canonicalRes).unwrap();
 
-    if (!geode::utils::string::pathToString(canonicalNewSaveDirPath).starts_with(geode::utils::string::pathToString(gdpsesDir))
-        || std::filesystem::equivalent(newSaveDirPath, gdpsesDir)
+    if (!isInsideDir(canonicalNewSaveDirPath.string(), gdpsesDir.string())
+        || newSaveDirPath.equivalent(gdpsesDir)
     ) {
         return geode::Err("Save directory already exists and cannot be overwritten.");
     }
 
-    std::filesystem::rename(geode::dirs::getSaveDir() / "gdpses" / server->saveDir, saveDir);
+    if (auto res = asp::fs::rename(geode::dirs::getSaveDir() / "gdpses" / server->saveDir, asp::fs::Path(std::string(saveDir))); !res) {
+        return geode::Err("Error moving save directory: {}", res.unwrapErr());
+    }
     server->saveDir = saveDir;
 
     return geode::Ok();
@@ -92,7 +102,7 @@ geode::Result<std::shared_ptr<GDPSTypes::Server>> GDPSMain::getCurrentServer() {
 
 geode::Result<std::shared_ptr<GDPSTypes::Server>> GDPSMain::getServer(int id) {
     if (!m_servers.contains(id)) {
-        return geode::Err("Server at {} not found");
+        return geode::Err("Server at {} not found", id);
     }
     return geode::Ok(m_servers[id]);
 }
@@ -158,21 +168,16 @@ geode::Result<> GDPSMain::modifyRegisteredServer(const GDPSTypes::Server& server
 
     if (newSaveDir != m_servers[server.id]->saveDir) {
         auto path = geode::dirs::getSaveDir() / "gdpses" / newSaveDir;
-        std::error_code errCode;
-        bool exists = std::filesystem::exists(path, errCode);
 
-        if (exists) {
+        if (path.exists()) {
             return geode::Err(fmt::format("Save directory \"{}\" already exists!", path));
         }
-        if (errCode) {
-	        return geode::Err("Error checking validity of save directory: {}", errCode.message());
-        }
 
-	    log::info("{}", geode::dirs::getSaveDir() / "gdpses" / m_servers[server.id]->saveDir);
+        auto oldPath = geode::dirs::getSaveDir() / "gdpses" / m_servers[server.id]->saveDir;
+        log::info("{}", oldPath);
 
-        std::filesystem::rename(geode::dirs::getSaveDir() / "gdpses" / m_servers[server.id]->saveDir, path, errCode);
-	    if (errCode) {
-	        return geode::Err("Error moving save directory: {}", errCode.message());
+        if (auto res = asp::fs::rename(oldPath, path); !res) {
+            return geode::Err("Error moving save directory: {}", res.unwrapErr());
         }
     }
 
@@ -201,25 +206,18 @@ geode::Result<> GDPSMain::deleteServer(std::shared_ptr<GDPSTypes::Server> server
     bool shouldRestore = m_shouldSaveGameData;
     m_shouldSaveGameData = false;
 
-    std::filesystem::path serverPath = geode::dirs::getSaveDir() / "gdpses" / server->saveDir;
-    std::filesystem::path gdpsesDir = geode::dirs::getSaveDir() / "gdpses";
-    std::error_code err;
+    asp::fs::Path serverPath = geode::dirs::getSaveDir() / "gdpses" / server->saveDir;
+    asp::fs::Path gdpsesDir = geode::dirs::getSaveDir() / "gdpses";
 
-    if (!std::filesystem::exists(serverPath, err) && err) {
-        return geode::Err("Failed to check existence of path: {}\n\nnerd shit: std::error_code message: {}", serverPath, err.message());
+    auto canonicalRes = serverPath.canonicalize();
+    if (!canonicalRes) {
+        return geode::Err("Failed to get canonical path for {}: {}", serverPath, canonicalRes.unwrapErr());
     }
-
-    err.clear();
-    std::filesystem::path canonicalServerPath;
-    canonicalServerPath.clear();
-    canonicalServerPath = std::filesystem::canonical(serverPath, err);
-    if (err) {
-        return geode::Err("Failed to get canonical path for {}: {}", serverPath, err.message());
-    }
+    auto canonicalServerPath = std::move(canonicalRes).unwrap();
+    auto canonicalGdpsesDir = gdpsesDir.canonicalize().unwrapOr(gdpsesDir);
 
     if (
-        !geode::utils::string::pathToString(canonicalServerPath).starts_with(geode::utils::string::pathToString(gdpsesDir))
-        || serverPath == gdpsesDir
+        !isInsideDir(canonicalServerPath.string(), canonicalGdpsesDir.string())
     ) {
         return geode::Err(
             "Attempted to delete a path outside or equal to the gdpses directory: {}\n\n"
@@ -230,9 +228,8 @@ geode::Result<> GDPSMain::deleteServer(std::shared_ptr<GDPSTypes::Server> server
     }
 
     log::debug("Deleting {}", serverPath);
-    std::filesystem::remove_all(serverPath, err);
-    if (err) {
-        return geode::Err("Failed to delete save data for {}: {}", server->name, err.message());
+    if (auto res = asp::fs::removeDirAll(serverPath, false); !res) {
+        return geode::Err("Failed to delete save data for {}: {}", server->name, res.unwrapErr());
     }
 
     m_servers.erase(server->id);

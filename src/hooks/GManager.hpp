@@ -13,6 +13,6 @@ class $modify(GSGManager, GManager) {
     };
 
     void setup() override;
-    void save();
+    bool save(bool async);
     static void updateFileNames();
 };
